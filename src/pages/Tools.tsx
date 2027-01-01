@@ -77,10 +77,6 @@ function CardGrid({ cards }: { cards: ToolCard[] }) {
   );
 }
 
-function comingSoon(id: string): ToolCard {
-  return { id, title: 'Coming Soon', description: 'More tools are on the way.', icon: 'clock' };
-}
-
 /* ---------------- /tools ---------------- */
 export function Tools() {
   const seoPage = getToolSeoPage('/tools')!;
@@ -94,7 +90,6 @@ export function Tools() {
         cards={[
           { id: 'pdf', title: 'PDF Tools', description: 'Edit, convert, merge, split and compress PDFs.', icon: 'file-text', to: '/tools/pdf' },
           { id: 'image', title: 'Image Tools', description: 'Combine JPG, PNG, and WebP photos into one PDF.', icon: 'image', to: '/tools/image' },
-          comingSoon('soon-1'),
         ]}
       />
     </div>
@@ -136,7 +131,6 @@ export function ImageTools() {
       <CardGrid
         cards={[
           { id: 'image-to-pdf', title: 'Images to PDF', description: 'Combine photos into one PDF file.', icon: 'file-text', to: '/tools/image/image-to-pdf' },
-          comingSoon('image-soon'),
         ]}
       />
     </div>

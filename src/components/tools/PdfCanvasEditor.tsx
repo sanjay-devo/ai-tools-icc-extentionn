@@ -55,6 +55,8 @@ export default function PdfCanvasEditor({ pages: initial, docs, startIndex, onCl
   const [sigOpen, setSigOpen] = useState(false);
   const [cropId, setCropId] = useState<string | null>(null);
   const [rendering, setRendering] = useState(true);
+  const colorRef = useRef(color);
+  const toolRef = useRef(tool);
   const past = useRef<PageItem[][]>([]);
   const future = useRef<PageItem[][]>([]);
   const [, force] = useState(0);
@@ -73,6 +75,8 @@ export default function PdfCanvasEditor({ pages: initial, docs, startIndex, onCl
   const cssH = Math.round(cssW * (disp.h / disp.w));
   const objs = page.objects;
   const sel = objs.find(o => o.id === selected) || null;
+  colorRef.current = color;
+  toolRef.current = tool;
 
   /* ---------- history ---------- */
   const commit = useCallback((next: PageItem[]) => {
@@ -287,7 +291,7 @@ export default function PdfCanvasEditor({ pages: initial, docs, startIndex, onCl
       const widthFrac = penPt / disp.w;
       const aspect = cssW / cssH;
       const f = fitStrokes([pts], widthFrac * 0.75, aspect);
-      const o: DrawObj = { id: uid('d'), type: 'draw', x: f.x, y: f.y, w: f.w, h: f.h, strokes: f.strokes, color, width: widthFrac };
+      const o: DrawObj = { id: uid('d'), type: 'draw', x: f.x, y: f.y, w: f.w, h: f.h, strokes: f.strokes, color: colorRef.current, width: widthFrac };
       updatePage(list => [...list, o]);
       return;
     }
@@ -302,15 +306,17 @@ export default function PdfCanvasEditor({ pages: initial, docs, startIndex, onCl
         const defH = tool === 'highlight' ? 18 / disp.h : tool === 'line' || tool === 'arrow' ? 0.0001 : 0.08;
         w = defW; h = tool === 'line' || tool === 'arrow' ? 0.002 : defH;
       }
+      const currentTool = toolRef.current;
+      const currentColor = colorRef.current;
       let o: EditObj;
-      if (tool === 'highlight') o = { id: uid('h'), type: 'highlight', x, y, w, h, color: hlColor };
-      else if (tool === 'whiteout') o = { id: uid('w'), type: 'whiteout', x, y, w, h, color: '#FFFFFF' };
-      else if (tool === 'rect' || tool === 'ellipse') o = { id: uid('s'), type: tool, x, y, w, h, stroke: color, width: penPt / disp.w };
+      if (currentTool === 'highlight') o = { id: uid('h'), type: 'highlight', x, y, w, h, color: hlColor };
+      else if (currentTool === 'whiteout') o = { id: uid('w'), type: 'whiteout', x, y, w, h, color: '#FFFFFF' };
+      else if (currentTool === 'rect' || currentTool === 'ellipse') o = { id: uid('s'), type: currentTool, x, y, w, h, stroke: currentColor, width: penPt / disp.w };
       else {
         const startLeft = d.sx <= x + 1e-9;
         const dir: 0 | 1 = (startLeft === (d.sy <= y + 1e-9)) ? 0 : 1;
         const pad = 0.002;
-        o = { id: uid('l'), type: 'line', x, y, w: Math.max(w, pad), h: Math.max(h, pad), dir, rev: !startLeft, color, width: penPt / disp.w, arrow: tool === 'arrow' } as LineObj;
+        o = { id: uid('l'), type: 'line', x, y, w: Math.max(w, pad), h: Math.max(h, pad), dir, rev: !startLeft, color: currentColor, width: penPt / disp.w, arrow: currentTool === 'arrow' } as LineObj;
       }
       updatePage(list => [...list, o]);
       setSelected(o.id);
@@ -369,7 +375,11 @@ export default function PdfCanvasEditor({ pages: initial, docs, startIndex, onCl
     else if (sel.type === 'highlight' && patch.color) patchObj(sel.id, { color: patch.color });
   };
 
-  const pickColor = (c: string) => { setColor(c); if (sel && sel.type !== 'highlight' && sel.type !== 'whiteout' && sel.type !== 'image') applyStyle({ color: c }); };
+  const pickColor = (c: string) => {
+    colorRef.current = c;
+    setColor(c);
+    if (sel && sel.type !== 'highlight' && sel.type !== 'whiteout' && sel.type !== 'image') applyStyle({ color: c });
+  };
   const setSize = (pt: number) => {
     if (sel?.type === 'text') { setFontPt(pt); patchObj(sel.id, { size: pt / disp.h } as Partial<TextObj>); return; }
     if (sel && (sel.type === 'draw' || sel.type === 'line' || sel.type === 'rect' || sel.type === 'ellipse')) { setPenPt(pt); applyStyle({ width: pt / disp.w } as any); return; }
