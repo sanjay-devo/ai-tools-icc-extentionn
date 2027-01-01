@@ -1416,26 +1416,8 @@ export function ToolsAiChat({ compact = false, popup = false }: { compact?: bool
           requestAnimationFrame(() => textRef.current?.focus());
         };
         return (
+          <div className={`relative ${popup ? 'shrink-0' : ''}`}>
           <form className={`shrink-0 relative flex items-end rounded-2xl border bg-white transition-colors ${hasSlashCmd ? 'border-emerald-500' : 'border-line focus-within:border-primary'}`} onSubmit={e => { e.preventDefault(); send(); }}>
-            {slashMatches.length > 0 && (
-              <div role="listbox" aria-label="Slash commands" className="absolute bottom-full left-0 right-0 z-20 mb-1.5 overflow-hidden rounded-2xl border border-line bg-white p-1 shadow-md">
-                {slashMatches.map((item, idx) => (
-                  <button
-                    key={item.cmd}
-                    type="button"
-                    role="option"
-                    aria-selected={idx === activeSlashIdx}
-                    onMouseDown={e => e.preventDefault()}
-                    onMouseEnter={() => setSlashIndex(idx)}
-                    onClick={() => applySlash(item.cmd)}
-                    className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-sm transition ${idx === activeSlashIdx ? 'bg-emerald-50 text-navy' : 'text-navy hover:bg-emerald-50/60'}`}
-                  >
-                    <span className="slash-glow font-bold">{item.cmd}</span>
-                    <span className="truncate text-xs text-slate-500">{item.desc}</span>
-                  </button>
-                ))}
-              </div>
-            )}
             <button type="button" onClick={() => inputRef.current?.click()} disabled={busy}
               className="relative z-10 ml-1.5 mb-1.5 w-8 h-8 shrink-0 rounded-full bg-primary/10 text-navy flex items-center justify-center hover:bg-primary transition" title="Attach file" aria-label="Attach file">
               <IconRenderer name="plus" className="w-4 h-4" />
@@ -1492,6 +1474,26 @@ export function ToolsAiChat({ compact = false, popup = false }: { compact?: bool
             <input ref={inputRef} type="file" multiple accept={parseIloveSlashCommand(text).isIlove ? undefined : (acceptAttr || undefined)} className="hidden"
               onChange={e => { addFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
           </form>
+          {slashMatches.length > 0 && (
+            <div role="listbox" aria-label="Slash commands" className="relative z-20 mt-1.5 overflow-hidden rounded-2xl border border-line bg-white p-1 shadow-md">
+              {slashMatches.map((item, idx) => (
+                <button
+                  key={item.cmd}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === activeSlashIdx}
+                  onMouseDown={e => e.preventDefault()}
+                  onMouseEnter={() => setSlashIndex(idx)}
+                  onClick={() => applySlash(item.cmd)}
+                  className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-sm transition ${idx === activeSlashIdx ? 'bg-emerald-50 text-navy' : 'text-navy hover:bg-emerald-50/60'}`}
+                >
+                  <span className="slash-glow font-bold">{item.cmd}</span>
+                  <span className="truncate text-xs text-slate-500">{item.desc}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          </div>
         );
       })()}
 
