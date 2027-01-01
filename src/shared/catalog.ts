@@ -23,7 +23,7 @@ export interface ExtCatalogItem {
 }
 
 /**
- * Verified inventory matching src/pages/Tools.tsx exactly:
+ * Verified inventory matching src/pages/Tools.tsx real tools:
  * 8 real PDF tools + 1 real Image tool.
  */
 export const EXT_TOOL_CATALOG: ExtCatalogItem[] = [
