@@ -7,14 +7,16 @@ import { showToast } from './Toast';
 import { countPdfPages, type RenderedPage } from '../utils/pdfToImages';
 import {
   checkPlan, commitTurn, createChatState, defaultArgs, describePlan, fetchServerStats, formatStats, getTool, guardNoFalseReupload, isPdfFile, isToolsDebug,
-  listTools, readCommand, resolveLocal, runAiTest, formatAiTest, setPlan, understandAgent,
+  listTools, readCommand, resolveLocal, setPlan, understandAgent,
   type AgentDecision, type AgentIntentContext, type ChatState, type FileCatalogEntry, type FileInfo, type IntentResult, type TimelineSnapshotMeta, type ToolPlan,
 } from '../utils/toolsIntent';
 import { getToolHandler, type ToolOutput } from '../utils/toolHandlers';
 import { useNavigate } from 'react-router-dom';
 import { setPendingEditFile } from '../utils/tools/editPdfHandoff';
+import { persistPendingEditImage, setPendingEditImage, tabForArgs, type EditImageTab } from '../utils/tools/editImageHandoff';
+import type { EditImageArgs } from '../server-shared/toolsText';
 import { clearToolsChat, loadToolsChat, saveToolsChat, splitSteps, type StoredFileRecord } from '../utils/toolsChatStore';
-import { formatIloveTest, parseIloveSlashCommand, planIloveCommand, runIloveCommand, runIloveTest } from '../utils/iloveApi';
+import { parseIloveSlashCommand, planIloveCommand, runIloveCommand } from '../utils/iloveApi';
 import { CHAT_SYNC_CHANNEL, broadcastChatUpdated } from '../shared/ExtNavContext';
 
 /* Tools chat on /tools: the local engine picks (AI only for messages it cannot read) the tool + settings, the real browser tool does the work. */
@@ -105,6 +107,58 @@ function GenericEditor({ plan, onChange }: { plan: ToolPlan; onChange: (p: ToolP
   );
 }
 
+/** Edit Image plan card: what will be done (chips, tap to drop) + watermark / text words. */
+const IMG_OP_LABEL: Record<string, string> = {
+  bg_remove: 'Remove background', bg_fill: 'Background colour', watermark: 'Watermark', text: 'Text', max_kb: 'Max KB', preset: 'Preset size',
+  resize: 'Resize', rotate: 'Rotate', flip: 'Mirror', bw: 'Black & white', gray: 'Grayscale', filter: 'Filter', adjust: 'Adjust', blur: 'Blur', pixelate: 'Pixelate', border: 'Border',
+};
+function EditImageEditor({ plan, onChange }: { plan: ToolPlan; onChange: (p: ToolPlan) => void }) {
+  const a = plan.args as unknown as EditImageArgs & Record<string, string | number>;
+  const ops = String(a.ops || '').split(',').filter(Boolean);
+  const set = (patch: Record<string, string | number | undefined>) => {
+    const next: Record<string, string | number> = { ...(a as any) };
+    for (const [k, v] of Object.entries(patch)) { if (v === undefined) delete next[k]; else next[k] = v; }
+    onChange({ ...plan, args: next } as unknown as ToolPlan);
+  };
+  const drop = (op: string) => {
+    const rest = ops.filter(o => o !== op);
+    const clear: Record<string, undefined> = {};
+    const KEYS: Record<string, string[]> = {
+      bg_remove: ['bgRemove', 'bgKey'], bg_fill: ['bgFill'], watermark: ['wmText', 'wmPos'], text: ['text', 'textPos'], max_kb: ['maxKB'], preset: ['preset'],
+      resize: ['width', 'height'], rotate: ['rotate'], flip: ['flip'], bw: ['bw'], gray: ['gray'], filter: ['filter'], adjust: ['brightness', 'contrast', 'saturation'],
+      blur: ['blur'], pixelate: ['pixelate'], border: ['border', 'padding', 'radius'],
+    };
+    for (const k of KEYS[op] || []) clear[k] = undefined;
+    set({ ...clear, ops: rest.join(',') || undefined });
+  };
+  return (
+    <div className="grid grid-cols-1 gap-2 pt-2">
+      <Toggle value={String(a.action || 'run')} options={[['run', 'Apply now'], ['editor', 'Open editor']]} onChange={v => set({ action: v })} />
+      {ops.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {ops.map(o => (
+            <button key={o} type="button" onClick={() => drop(o)} className="h-8 px-3 rounded-full border border-line text-xs font-semibold text-navy hover:bg-surface-muted" title="Remove">
+              {IMG_OP_LABEL[o] || o}{o === 'max_kb' && a.maxKB ? ` ${a.maxKB}` : ''} ×
+            </button>
+          ))}
+        </div>
+      )}
+      {ops.includes('watermark') && (
+        <input value={String(a.wmText ?? '')} maxLength={60} onChange={e => set({ wmText: e.target.value })}
+          className="min-h-9 rounded-xl border border-line px-3 text-sm text-navy" placeholder="Watermark text" aria-label="Watermark text" />
+      )}
+      {ops.includes('text') && (
+        <input value={String(a.text ?? '')} maxLength={80} onChange={e => set({ text: e.target.value })}
+          className="min-h-9 rounded-xl border border-line px-3 text-sm text-navy" placeholder="Text on photo" aria-label="Text on photo" />
+      )}
+      {ops.includes('max_kb') && (
+        <input type="number" min={5} max={51200} value={Number(a.maxKB || 0) || ''} onChange={e => set({ maxKB: Math.max(0, Math.min(51200, Number(e.target.value) || 0)) || undefined })}
+          className="min-h-9 rounded-xl border border-line px-3 text-sm text-navy" placeholder="Max size in KB" aria-label="Max size in KB" />
+      )}
+    </div>
+  );
+}
+
 function PlanEditor({ plan, onChange, names = [] }: { plan: ToolPlan; onChange: (p: ToolPlan) => void; names?: string[] }) {
   if (plan.tool === 'pdf_to_image') {
     const a = plan.args;
@@ -163,6 +217,7 @@ function PlanEditor({ plan, onChange, names = [] }: { plan: ToolPlan; onChange: 
       </div>
     );
   }
+  if (plan.tool === 'edit_image') return <EditImageEditor plan={plan} onChange={onChange} />;
   return <GenericEditor plan={plan} onChange={onChange} />;
 }
 
@@ -249,6 +304,19 @@ export function ToolsAiChat({ compact = false, popup = false }: { compact?: bool
   const [viewer, setViewer] = useState<Viewer | null>(null);
   const openPdf = (blob: Blob, name: string) => setViewer({ kind: 'pdf', url: URL.createObjectURL(blob), blob, name });
   const isOpen = viewer !== null;
+  // edited photo (file card) -> same full-screen image viewer as page images
+  const openImgFile = (m: { blob: Blob; name: string; url?: string }) => {
+    const url = m.url || URL.createObjectURL(m.blob);
+    setViewer({ kind: 'img', pages: [{ index: 1, url, blob: m.blob } as any], start: 0, base: baseName(m.name), ext: (m.name.split('.').pop() || 'img').toLowerCase(), title: m.name, fileName: m.name, tempUrl: m.url ? undefined : url });
+  };
+  const openEditImagePage = (payload: { file: File; args: EditImageArgs; tab: EditImageTab }) => {
+    setPendingEditImage(payload);
+    if (popup) {
+      void persistPendingEditImage(payload).then(() => navigate('/tools/image/edit-image'));
+    } else {
+      navigate('/tools/image/edit-image');
+    }
+  };
   // phone/browser Back closes the viewer: push a history entry on open, close on popstate
   useEffect(() => {
     if (!isOpen) return;
@@ -658,15 +726,13 @@ export function ToolsAiChat({ compact = false, popup = false }: { compact?: bool
     if (message.toLowerCase().replace(/\s+/g, '') === 'ai-test') {
       push({ id: uid(), role: 'user', text: message, files: [] });
       setText('');
-      setThinking(true);
-      try { push({ id: uid(), role: 'bot', text: formatAiTest(await runAiTest()) }); } finally { setThinking(false); }
+      push({ id: uid(), role: 'bot', text: '🔒 Only admin can run ai-test.' });
       return;
     }
     if (message.toLowerCase().replace(/\s+/g, '') === 'ilovepdf-test') {
       push({ id: uid(), role: 'user', text: message, files: [] });
       setText('');
-      setThinking(true);
-      try { push({ id: uid(), role: 'bot', text: formatIloveTest(await runIloveTest()) }); } finally { setThinking(false); }
+      push({ id: uid(), role: 'bot', text: '🔒 Only admin can run ilovepdf-test.' });
       return;
     }
     if (message.toLowerCase().replace(/\s+/g, '') === 'ai-stats') {
@@ -1080,6 +1146,14 @@ export function ToolsAiChat({ compact = false, popup = false }: { compact?: bool
       if (f) { setPendingEditFile(f); navigate('/tools/pdf/edit-pdf'); }
       return;
     }
+    if (plan.tool === 'edit_image' && (plan.args as any).action === 'editor') {
+      // hand work (crop, draw, face blur) happens on the Edit Image page; hand the photo + edits over (IndexedDB when called from popup)
+      const a = plan.args as unknown as EditImageArgs;
+      const f = activeFiles[Number(a.fileIndex) || 0]?.file;
+      const lastText = chat.current.instructions?.[chat.current.instructions.length - 1] || '';
+      if (f) openEditImagePage({ file: f, args: a, tab: tabForArgs(a, lastText) });
+      return;
+    }
     setEditing(null);
     setBusy(true);
     const abortCtrl = new AbortController();
@@ -1287,7 +1361,7 @@ export function ToolsAiChat({ compact = false, popup = false }: { compact?: bool
                 {m.state === 'ready' && (
                   <div className="flex gap-2 pt-2.5">
                     <button type="button" className="btn-primary flex-1" disabled={busy || ((m.plan.tool === 'protect_pdf' || m.plan.tool === 'unlock_pdf' || lockedFor(m.plan, m.files, m.fileIds).length > 0) && !(passwords[m.id] || '').trim())} onClick={() => run(m.id, m.plan, m.files, m.fileIds)}>
-                      <IconRenderer name={m.plan.tool === 'protect_pdf' ? 'lock' : m.plan.tool === 'unlock_pdf' ? 'unlock' : m.plan.tool === 'edit_pdf' && m.plan.args.action === 'editor' ? 'file-pen' : 'bolt'} className="w-4 h-4" /> {m.plan.tool === 'protect_pdf' ? 'Protect' : m.plan.tool === 'unlock_pdf' ? 'Unlock' : m.plan.tool === 'edit_pdf' && m.plan.args.action === 'editor' ? 'Open editor' : 'Start'}
+                      <IconRenderer name={m.plan.tool === 'protect_pdf' ? 'lock' : m.plan.tool === 'unlock_pdf' ? 'unlock' : m.plan.tool === 'edit_pdf' && m.plan.args.action === 'editor' ? 'file-pen' : m.plan.tool === 'edit_image' && (m.plan.args as any).action === 'editor' ? 'image' : 'bolt'} className="w-4 h-4" /> {m.plan.tool === 'protect_pdf' ? 'Protect' : m.plan.tool === 'unlock_pdf' ? 'Unlock' : (m.plan.tool === 'edit_pdf' || m.plan.tool === 'edit_image') && (m.plan.args as any).action === 'editor' ? 'Open editor' : 'Start'}
                     </button>
                     {m.plan.tool !== 'protect_pdf' && m.plan.tool !== 'unlock_pdf' && (
                       <button type="button" className="btn-outline" disabled={busy} onClick={() => setEditing(editing === m.id ? null : m.id)}>
@@ -1348,11 +1422,20 @@ export function ToolsAiChat({ compact = false, popup = false }: { compact?: bool
             );
             if (m.role === 'file') return (
               <div key={m.id} className="flex items-center gap-3 p-3 bg-green-50 rounded-xl border border-green-200 text-sm min-w-0">
-                <span className="w-10 h-10 rounded-xl bg-white border border-green-200 text-navy flex items-center justify-center shrink-0"><IconRenderer name="file-text" className="w-5 h-5" /></span>
-                <span className="flex-1 min-w-0">
+                {m.url && /^image\//.test(m.blob.type)
+                  ? <img src={m.url} alt={m.name} role="button" tabIndex={0} title="View" onClick={() => openImgFile(m)} onKeyDown={e => { if (e.key === 'Enter') openImgFile(m); }}
+                      className="w-12 h-12 rounded-xl object-cover bg-white border border-green-200 shrink-0 cursor-zoom-in" />
+                  : <span className="w-10 h-10 rounded-xl bg-white border border-green-200 text-navy flex items-center justify-center shrink-0"><IconRenderer name="file-text" className="w-5 h-5" /></span>}
+                <span className={`flex-1 min-w-0 ${m.url && /^image\//.test(m.blob.type) ? 'cursor-zoom-in' : ''}`} onClick={() => { if (m.url && /^image\//.test(m.blob.type)) openImgFile(m); }}>
                   <span className="block font-semibold text-navy truncate">{m.name}</span>
                   <span className="block text-xs text-slate-500 tabular mt-0.5"><span className="text-green-600 font-bold">✓</span> {m.meta}</span>
                 </span>
+                {m.url && /^image\//.test(m.blob.type) && (
+                  <button type="button" onClick={() => openEditImagePage({ file: new File([m.blob], m.name, { type: m.blob.type }), args: {}, tab: 'select' })}
+                    className="h-10 px-3 rounded-full border border-green-300 text-xs font-semibold text-navy hover:bg-white transition shrink-0" title="Open in editor">
+                    Open in editor
+                  </button>
+                )}
                 <button type="button" onClick={() => downloadBlob(m.blob, m.name)}
                   className="w-10 h-10 rounded-full bg-primary/10 text-navy flex items-center justify-center hover:bg-primary transition shrink-0" title="Download" aria-label="Download">
                   <IconRenderer name="download" className="w-4 h-4" />
@@ -1416,8 +1499,26 @@ export function ToolsAiChat({ compact = false, popup = false }: { compact?: bool
           requestAnimationFrame(() => textRef.current?.focus());
         };
         return (
-          <div className={`relative ${popup ? 'shrink-0' : ''}`}>
           <form className={`shrink-0 relative flex items-end rounded-2xl border bg-white transition-colors ${hasSlashCmd ? 'border-emerald-500' : 'border-line focus-within:border-primary'}`} onSubmit={e => { e.preventDefault(); send(); }}>
+            {slashMatches.length > 0 && (
+              <div role="listbox" aria-label="Slash commands" className="absolute bottom-full left-0 right-0 z-20 mb-1.5 overflow-hidden rounded-2xl border border-line bg-white p-1 shadow-md">
+                {slashMatches.map((item, idx) => (
+                  <button
+                    key={item.cmd}
+                    type="button"
+                    role="option"
+                    aria-selected={idx === activeSlashIdx}
+                    onMouseDown={e => e.preventDefault()}
+                    onMouseEnter={() => setSlashIndex(idx)}
+                    onClick={() => applySlash(item.cmd)}
+                    className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-sm transition ${idx === activeSlashIdx ? 'bg-emerald-50 text-navy' : 'text-navy hover:bg-emerald-50/60'}`}
+                  >
+                    <span className="slash-glow font-bold">{item.cmd}</span>
+                    <span className="truncate text-xs text-slate-500">{item.desc}</span>
+                  </button>
+                ))}
+              </div>
+            )}
             <button type="button" onClick={() => inputRef.current?.click()} disabled={busy}
               className="relative z-10 ml-1.5 mb-1.5 w-8 h-8 shrink-0 rounded-full bg-primary/10 text-navy flex items-center justify-center hover:bg-primary transition" title="Attach file" aria-label="Attach file">
               <IconRenderer name="plus" className="w-4 h-4" />
@@ -1474,26 +1575,6 @@ export function ToolsAiChat({ compact = false, popup = false }: { compact?: bool
             <input ref={inputRef} type="file" multiple accept={parseIloveSlashCommand(text).isIlove ? undefined : (acceptAttr || undefined)} className="hidden"
               onChange={e => { addFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
           </form>
-          {slashMatches.length > 0 && (
-            <div role="listbox" aria-label="Slash commands" className="relative z-20 mt-1.5 overflow-hidden rounded-2xl border border-line bg-white p-1 shadow-md">
-              {slashMatches.map((item, idx) => (
-                <button
-                  key={item.cmd}
-                  type="button"
-                  role="option"
-                  aria-selected={idx === activeSlashIdx}
-                  onMouseDown={e => e.preventDefault()}
-                  onMouseEnter={() => setSlashIndex(idx)}
-                  onClick={() => applySlash(item.cmd)}
-                  className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-sm transition ${idx === activeSlashIdx ? 'bg-emerald-50 text-navy' : 'text-navy hover:bg-emerald-50/60'}`}
-                >
-                  <span className="slash-glow font-bold">{item.cmd}</span>
-                  <span className="truncate text-xs text-slate-500">{item.desc}</span>
-                </button>
-              ))}
-            </div>
-          )}
-          </div>
         );
       })()}
 
